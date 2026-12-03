@@ -91,6 +91,19 @@
 
   /* สถานะมุมจอ (สำหรับพนักงาน) */
   #chip { position: fixed; top: calc(env(safe-area-inset-top, 0px) + 12px); left: 12px; display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px; background: rgba(20,33,61,.7); font-size: 14px; font-weight: 500; }
+  #chipevent { font-weight: 800; }
+  #chipevent:empty { display: none; }
+  #evbox { position: fixed; inset: 0; z-index: 50; display: none; align-items: center; justify-content: center; padding: 24px; background: var(--ink); overflow-y: auto; }
+  #evbox.on { display: flex; }
+  #evform { width: min(100%, 440px); display: flex; flex-direction: column; gap: 14px; text-align: center; }
+  #evtitle { font-size: 32px; font-weight: 800; }
+  #evsub { font-size: 17px; font-weight: 500; opacity: .8; line-height: 1.5; }
+  #evform input { padding: 18px 16px; border-radius: 12px; border: 3px solid var(--paper); background: transparent; color: var(--paper); font: 800 22px var(--font); text-align: center; }
+  #evform input::placeholder { color: rgba(255,255,255,.55); font-weight: 500; }
+  #evform input:focus { outline: none; background: rgba(255,255,255,.08); }
+  #everr { min-height: 1.4em; color: var(--warn); font-size: 17px; font-weight: 800; }
+  #evgo { padding: 18px; border-radius: 12px; border: 3px solid var(--paper); background: var(--paper); color: var(--ink); font: 800 24px var(--font); cursor: pointer; }
+  #evgo:disabled { opacity: .45; }
   #dot { width: 10px; height: 10px; border-radius: 50%; background: var(--ok); }
   #dot.wait { background: var(--warn); }
   #dot.bad { background: var(--booth); }
@@ -114,7 +127,7 @@
 
 <video id="cam" autoplay playsinline muted></video>
 
-<div id="chip"><span id="dot"></span><span id="chiptext">กำลังเริ่ม...</span></div>
+<div id="chip"><span id="dot"></span><span id="chipevent"></span><span id="chiptext">กำลังเริ่ม...</span></div>
 <button id="flip" aria-label="สลับกล้องหน้า/หลัง">
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7h-3.5l-1.5-2h-6L7.5 7H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h16a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1z"/><path d="M9 13.5a3.2 3.2 0 0 1 5.6-2.1M15 13.5a3.2 3.2 0 0 1-5.6 2.1"/><path d="M14.8 9.8v1.8h-1.8M9.2 17.2v-1.8h1.8"/></svg>
 </button>
@@ -132,6 +145,17 @@
     <button id="pvretake" type="button">ถ่ายใหม่</button>
     <button id="pvuse" type="button">ใช้รูปนี้</button>
   </div>
+</div>
+
+<div id="evbox">
+  <form id="evform">
+    <div id="evtitle">เริ่ม Event</div>
+    <div id="evsub">ตั้งชื่อ Event ก่อนเริ่มถ่าย ชื่อนี้จะอยู่ในชื่อไฟล์รูปและเป็นหัวข้อของหน้าคิว</div>
+    <input id="evname" type="text" maxlength="60" autocomplete="off" placeholder="ชื่อ Event" aria-label="ชื่อ Event">
+    <input id="evpin" type="password" inputmode="numeric" autocomplete="off" placeholder="รหัสทีมงาน" aria-label="รหัสทีมงาน">
+    <div id="everr"></div>
+    <button id="evgo" type="submit">เริ่ม</button>
+  </form>
 </div>
 
 <div id="contact">
@@ -174,6 +198,7 @@ const RESULT_MAX_WAIT_MS = 12000; // รอเลขนานสุดกี่ 
 // ====== องค์ประกอบ ======
 const $ = id => document.getElementById(id);
 const cam = $('cam'), canvas = $('canvas'), shutter = $('shutter');
+let cameraBegun = false;
 let facing = 'user';
 try { if (localStorage.getItem('boothFacing') === 'environment') facing = 'environment'; } catch (e) {}
 let stream = null;
@@ -210,7 +235,7 @@ async function keepAwake() {
   try { if ('wakeLock' in navigator) await navigator.wakeLock.request('screen'); } catch (e) {}
 }
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') { keepAwake(); startCamera(); }
+  if (document.visibilityState === 'visible' && cameraBegun) { keepAwake(); startCamera(); }
 });
 
 // กดค้างที่ชิปสถานะ 1.5 วินาที = สลับกล้องหน้า/หลัง (สำหรับพนักงาน)
@@ -444,12 +469,79 @@ function updateChip() {
 window.addEventListener('online', () => { updateChip(); pump(); });
 window.addEventListener('offline', updateChip);
 
+// ====== Event: ต้องมี Event ของวันนี้ก่อนเริ่มถ่าย ======
+let eventName = '';
+let eventPrefix = '';
+
+async function fetchEvent() {
+  const res = await fetch(APPS_SCRIPT_URL + '?action=event');
+  const d = await res.json();
+  if (!d.ok) throw new Error(d.error || 'event error');
+  return d.event;
+}
+function setEvent(ev) {
+  eventName = ev.name || '';
+  eventPrefix = ev.prefix || '';
+  $('chipevent').textContent = eventName ? eventName + (eventPrefix ? ' (' + eventPrefix + ')' : '') + ' ·' : '';
+}
+function beginCamera() {
+  $('evbox').classList.remove('on');
+  $('evpin').value = '';
+  if (cameraBegun) return;
+  cameraBegun = true;
+  keepAwake();
+  startCamera();
+}
+function evErr(msg) { $('everr').textContent = msg; }
+function showEventPopup(prefill, msg) {
+  $('evname').value = prefill || '';
+  $('evpin').value = '';
+  evErr(msg || '');
+  $('evgo').disabled = false;
+  $('evbox').classList.add('on');
+  setTimeout(() => ($('evname').value ? $('evpin') : $('evname')).focus(), 100);
+}
+async function bootEvent() {
+  try {
+    const ev = await fetchEvent();
+    if (ev.today && ev.name) { setEvent(ev); beginCamera(); return; } // วันนี้มี Event แล้ว เริ่มถ่ายได้เลย
+    showEventPopup(ev.name, '');                                      // ยังไม่มี Event ของวันนี้ -> ให้ตั้งชื่อก่อน
+  } catch (e) {
+    showEventPopup('', 'เชื่อมต่อระบบไม่ได้ ตรวจอินเทอร์เน็ตแล้วกด "เริ่ม" อีกครั้ง');
+  }
+}
+$('evform').addEventListener('submit', async e => {
+  e.preventDefault();
+  const name = $('evname').value.trim();
+  const pin = $('evpin').value.trim();
+  if (!name) { evErr('กรุณาใส่ชื่อ Event'); return; }
+  if (!pin) { evErr('กรุณาใส่รหัสทีมงาน'); return; }
+  $('evgo').disabled = true;
+  evErr('กำลังเริ่ม...');
+  try {
+    const res = await fetch(APPS_SCRIPT_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ action: 'startEvent', pin: pin, name: name })
+    });
+    const d = await res.json();
+    if (d.ok) { setEvent(d.event); beginCamera(); return; }
+    if (d.error === 'forbidden') { // มีคนเริ่ม Event ของวันนี้ไปแล้ว (เช่น กดซ้ำ) ใช้ Event นั้นได้เลย
+      const ev = await fetchEvent();
+      if (ev.today && ev.name) { setEvent(ev); beginCamera(); return; }
+    }
+    evErr(d.error === 'unauthorized' ? 'รหัสไม่ถูกต้อง' : 'เริ่ม Event ไม่สำเร็จ (' + (d.error || 'error') + ')');
+  } catch (err) {
+    evErr('เชื่อมต่อไม่ได้ กรุณาลองใหม่');
+  }
+  $('evgo').disabled = false;
+});
+
 // ====== เริ่มทำงาน ======
 if (APPS_SCRIPT_URL.startsWith('PUT_')) {
   showError('ยังไม่ได้ตั้งค่า APPS_SCRIPT_URL<br>เปิดไฟล์ index.html แล้วใส่ลิงก์ Web App');
 } else {
-  keepAwake();
-  startCamera();
+  bootEvent();
 }
 </script>
 </body>
