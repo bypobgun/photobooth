@@ -100,6 +100,9 @@
   #addok { background: var(--paper); color: var(--ink); }
   #addbtns button:disabled { opacity: .4; }
 
+  #evtag { margin-left: 8px; padding: 2px 8px; border-radius: 6px; background: var(--paper); color: var(--ink); font-size: 14px; font-weight: 800; vertical-align: middle; }
+  #evtag:empty { display: none; }
+
   #empty { display: none; padding: 60px 16px; text-align: center; color: var(--muted); font-size: 18px; }
 
   /* ดูรูปเต็ม */
@@ -126,11 +129,11 @@
 
 <header>
   <div class="top">
-    <h1>คิววาดรูป</h1>
+    <h1><span id="evtitle">คิววาดรูป</span><small id="evtag"></small></h1>
     <input id="search" type="search" placeholder="ค้นหาเลข/ชื่อ/เบอร์" aria-label="ค้นหาเลขคิว ชื่อเล่น หรือเบอร์">
     <div id="sync"><span id="sdot"></span><span id="stext">กำลังโหลด</span></div>
     <button id="who" hidden></button>
-    <button id="closeday" hidden>ปิดวัน</button>
+    <button id="closeday" hidden>Event ใหม่</button>
   </div>
   <div id="tabs" role="tablist"></div>
   <div id="artists" hidden></div>
@@ -154,14 +157,14 @@
 
 <div id="daybox">
   <div id="dayform">
-    <h2>ปิดวัน / ล้างคิวทั้งหมด</h2>
+    <h2>จบรอบ / เริ่ม Event ใหม่</h2>
     <ul id="daysum"></ul>
     <div id="daywarn"></div>
-    <p id="dayhelp">คิวทั้งหมดจะถูกเก็บไว้ในแท็บ Archive ของ Google Sheet (ไม่ถูกลบทิ้ง) แล้วเลขคิวจะเริ่มที่ 0001 ใหม่ รูปใน Drive ไม่ถูกแตะ<br>พิมพ์คำว่า <b>ปิดวัน</b> เพื่อยืนยัน</p>
-    <input id="dayconfirm" type="text" autocomplete="off" aria-label="พิมพ์ ปิดวัน เพื่อยืนยัน">
+    <p id="dayhelp"></p>
+    <input id="dayconfirm" type="text" maxlength="60" autocomplete="off" placeholder="ชื่อ Event ใหม่" aria-label="ชื่อ Event ใหม่">
     <div id="daybtns">
       <button id="daycancel" type="button">ยกเลิก</button>
-      <button id="dayok" type="button" disabled>ปิดวันและล้างคิว</button>
+      <button id="dayok" type="button" disabled>เริ่ม Event ใหม่</button>
     </div>
   </div>
 </div>
@@ -207,6 +210,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 let pin = localStorage.getItem('boothPin') || '';
 let me = '';
 let isAdmin = false;
+let eventInfo = {};
 let staff = [];          // รายชื่อนักวาดจากแท็บ Staff
 let artistFilter = '';   // '' = ทุกคน
 let rows = [];
@@ -264,6 +268,8 @@ async function refresh() {
     me = d.me || '';
     isAdmin = !!d.admin;
     staff = d.staff || [];
+    eventInfo = d.event || {};
+    updateEvent();
     updateWho();
     setSync(true);
     render();
@@ -348,7 +354,7 @@ function updateCard(el, r) {
     actions.appendChild(n);
   }
   // เรียงคิว: หมวดรอวาด/กำลังวาดเรียงจากเก่าไปใหม่ หมวดอื่นใหม่สุดก่อน
-  const n = Number(r.queue);
+  const n = (typeof r.seq === 'number' ? r.seq : Number(r.queue)) + 1;
   el.style.order = (r.status === 'รอวาด' || r.status === 'กำลังวาด') ? n : -n;
 }
 
@@ -404,7 +410,7 @@ function applyFilter() {
     const el = cards.get(r.queue);
     const okStatus = filter === 'ทั้งหมด' || r.status === filter;
     const sq = search.toLowerCase();
-    const okSearch = !search || r.queue.indexOf(search) !== -1 ||
+    const okSearch = !search || r.queue.toLowerCase().indexOf(sq) !== -1 ||
       (r.nick || '').toLowerCase().indexOf(sq) !== -1 || (r.phone || '').indexOf(search) !== -1;
     const okArtist = !artistOn || r.drawer === artistFilter;
     const visible = okStatus && okSearch && okArtist;
@@ -503,6 +509,14 @@ function toast(msg, good) {
   toastTimer = setTimeout(() => $('toast').classList.remove('on'), 4000);
 }
 
+// ====== ชื่อ Event เป็นหัวข้อหน้าคิว ======
+function updateEvent() {
+  const name = eventInfo.name || 'คิววาดรูป';
+  $('evtitle').textContent = name;
+  $('evtag').textContent = eventInfo.prefix ? 'รอบ ' + eventInfo.prefix : '';
+  document.title = name;
+}
+
 // ====== ชื่อผู้ใช้ + ออกจากระบบ ======
 function updateWho() {
   const b = $('who');
@@ -526,7 +540,7 @@ $('who').addEventListener('click', () => {
   askPin('');
 });
 
-// ====== ปิดวัน / ล้างคิวทั้งหมด (เฉพาะผู้ดูแล) ======
+// ====== จบรอบ / เริ่ม Event ใหม่ (เฉพาะผู้ดูแล) ======
 $('closeday').addEventListener('click', () => {
   const c = { 'รอวาด': 0, 'กำลังวาด': 0, 'เสร็จแล้ว': 0, 'รับแล้ว': 0, 'ยกเลิก': 0 };
   rows.forEach(r => { c[r.status] = (c[r.status] || 0) + 1; });
@@ -539,26 +553,27 @@ $('closeday').addEventListener('click', () => {
     li.append(a, b);
     $('daysum').appendChild(li);
   });
-  $('daywarn').textContent = unfinished > 0 ? 'ยังมีงานค้าง ' + unfinished + ' คิว (ยังไม่ได้ส่งมอบ) ตรวจให้แน่ใจก่อนปิดวัน' : '';
-  $('dayconfirm').value = '';
-  $('dayok').disabled = true;
+  $('daywarn').textContent = unfinished > 0 ? 'มีคิวที่ยังไม่เสร็จ ' + unfinished + ' คิว คิวเหล่านี้จะอยู่ในรายการต่อ ไม่ถูกลบ' : '';
+  $('dayhelp').textContent = 'คิวที่ "รับแล้ว" และ "ยกเลิก" จะถูกเก็บเข้า Archive ใน Google Sheet เลขคิวใหม่จะเริ่มที่ ' + (eventInfo.next || '?') + '001 (รอบปัจจุบันคือ ' + (eventInfo.prefix || '-') + ')';
+  $('dayconfirm').value = eventInfo.name || '';
+  $('dayok').disabled = !$('dayconfirm').value.trim();
   $('daybox').classList.add('on');
   setTimeout(() => $('dayconfirm').focus(), 50);
 });
-$('dayconfirm').addEventListener('input', e => { $('dayok').disabled = e.target.value.trim() !== 'ปิดวัน'; });
+$('dayconfirm').addEventListener('input', e => { $('dayok').disabled = !e.target.value.trim(); });
 $('daycancel').addEventListener('click', () => $('daybox').classList.remove('on'));
 $('dayok').addEventListener('click', async () => {
+  const name = $('dayconfirm').value.trim();
+  if (!name) return;
   $('dayok').disabled = true;
   pendingWrites++;
   try {
-    const d = await apiPost({ action: 'closeDay', confirm: 'CLOSE_DAY' });
+    const d = await apiPost({ action: 'startEvent', name: name });
     if (!d.ok) throw new Error(d.error);
     $('daybox').classList.remove('on');
-    rows = [];
-    render();
-    toast('ปิดวันแล้ว เก็บ ' + d.archived + ' คิวไว้ใน Archive เลขคิวเริ่มที่ 0001 ใหม่', true);
+    toast('เริ่ม Event "' + d.event.name + '" แล้ว เลขคิวใหม่เริ่มที่ ' + d.event.prefix + '001 (เก็บเข้า Archive ' + d.archived + ' คิว, คิวค้าง ' + d.kept + ' คิวอยู่ต่อ)', true);
   } catch (e) {
-    toast(String(e.message) === 'forbidden' ? 'บัญชีนี้ไม่มีสิทธิ์ปิดวัน' : 'ปิดวันไม่สำเร็จ กรุณาลองอีกครั้ง');
+    toast(String(e.message) === 'forbidden' ? 'เฉพาะผู้ดูแลที่เริ่ม Event ใหม่ในวันเดียวกันได้' : 'เริ่ม Event ใหม่ไม่สำเร็จ กรุณาลองอีกครั้ง');
     $('dayok').disabled = false;
   } finally {
     pendingWrites--;
